@@ -59,3 +59,12 @@ def make_headers(user_id: str = "1") -> dict:
     payload = {"sub": user_id, "email": f"user{user_id}@example.com",
                "exp": datetime.now(timezone.utc) + timedelta(minutes=30)}
     return {"Authorization": f"Bearer {jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)}"}
+
+
+@pytest.fixture(autouse=True)
+def published(monkeypatch):
+    """Instead of a real RabbitMQ, collect published messages in a list."""
+    import messaging
+    sent = []
+    monkeypatch.setattr(messaging, "publish_order_placed", lambda msg: sent.append(msg) or True)
+    return sent

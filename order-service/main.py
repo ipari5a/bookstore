@@ -6,9 +6,10 @@ from prometheus_fastapi_instrumentator import Instrumentator
 from sqlalchemy.orm import Session
 
 import clients
+import messaging
 import models
 import schemas
-from auth import get_current_user_id
+from auth import get_current_user_id, get_token_payload
 from database import engine, get_db
 
 models.Base.metadata.create_all(bind=engine)
@@ -55,8 +56,10 @@ def health():
 def create_order(
     data: schemas.OrderCreate,
     db: Session = Depends(get_db),
-    user_id: str = Depends(get_current_user_id),  # JWT required
+    token: dict = Depends(get_token_payload),  # JWT required
 ):
+    user_id = token["sub"]
+
     # 1. Get the book and check stock.
     book = call_service("Product service", clients.get_book, data.book_id)
     if book is None:
@@ -104,7 +107,20 @@ def create_order(
 
     db.commit()
     db.refresh(order)
-    # (Phase 4: publish an 'order_placed' message to RabbitMQ here.)
+
+    # 5. Tell notification-service (through RabbitMQ) about successful orders only.
+    if order.status == "PAID":
+        messaging.publish_order_placed({
+            "event": "order_placed",
+            "order_id": order.id,
+            "user_id": user_id,
+            "email": token.get("email"),
+            "book_id": order.book_id,
+            "book_title": book.get("title"),
+            "quantity": order.quantity,
+            "total_price": order.total_price,
+            "status": order.status,
+        })
     return order
 
 

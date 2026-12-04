@@ -12,10 +12,10 @@ ALGORITHM = "HS256"
 bearer = HTTPBearer(auto_error=False)
 
 
-def get_current_user_id(
+def get_token_payload(
     creds: HTTPAuthorizationCredentials = Depends(bearer),
-) -> str:
-    """Returns the user id ('sub' claim) or raises 401."""
+) -> dict:
+    """Returns the token claims (sub, email, exp) or raises 401."""
     if creds is None:
         raise HTTPException(status_code=401, detail="Missing token")
     try:
@@ -24,7 +24,11 @@ def get_current_user_id(
         raise HTTPException(status_code=401, detail="Token expired")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid token")
-    user_id = payload.get("sub")
-    if not user_id:
+    if not payload.get("sub"):
         raise HTTPException(status_code=401, detail="Invalid token")
-    return user_id
+    return payload
+
+
+def get_current_user_id(payload: dict = Depends(get_token_payload)) -> str:
+    """Returns only the user id ('sub' claim)."""
+    return payload["sub"]
