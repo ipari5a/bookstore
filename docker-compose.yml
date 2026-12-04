@@ -1,0 +1,133 @@
+# Online bookstore: 5 microservices + PostgreSQL + MongoDB + RabbitMQ.
+# Run everything with:  docker compose up --build
+# Values like ${SECRET_KEY:-dev-secret-change-me} come from a .env file;
+# the part after ":-" is a dev default used when .env does not exist.
+name: bookstore
+
+# Healthcheck for our Python services (the slim image has no curl).
+x-service-healthcheck: &service-healthcheck
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 10s
+
+services:
+  # ---------------- infrastructure ----------------
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-bookstore}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devpass}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bookstore}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mongodb:
+    image: mongo:7
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    hostname: rabbitmq  # fixed hostname so stored queues survive restarts
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-bookstore}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-devpass}
+    ports:
+      - "15672:15672"  # management UI: http://localhost:15672
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      # Only checks that the AMQP port is open. We avoid rabbitmq-diagnostics here:
+      # it runs as root and could create the .erlang.cookie file before the server
+      # does, which then makes RabbitMQ fail with "eacces".
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/5672"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  # ---------------- microservices ----------------
+  user-service:
+    build: ./user-service
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-bookstore}:${POSTGRES_PASSWORD:-devpass}@postgres:5432/user_db
+      SECRET_KEY: ${SECRET_KEY:-dev-secret-change-me}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck: *service-healthcheck
+
+  product-service:
+    build: ./product-service
+    ports:
+      - "8001:8000"
+    environment:
+      MONGO_URL: mongodb://mongodb:27017
+      MONGO_DB: product_db
+      SECRET_KEY: ${SECRET_KEY:-dev-secret-change-me}
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    healthcheck: *service-healthcheck
+
+  payment-service:
+    build: ./payment-service
+    ports:
+      - "8002:8000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-bookstore}:${POSTGRES_PASSWORD:-devpass}@postgres:5432/payment_db
+      FAILURE_RATE: ${FAILURE_RATE:-0.2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck: *service-healthcheck
+
+  order-service:
+    build: ./order-service
+    ports:
+      - "8003:8000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-bookstore}:${POSTGRES_PASSWORD:-devpass}@postgres:5432/order_db
+      SECRET_KEY: ${SECRET_KEY:-dev-secret-change-me}
+      PRODUCT_SERVICE_URL: http://product-service:8000
+      PAYMENT_SERVICE_URL: http://payment-service:8000
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-bookstore}:${RABBITMQ_PASSWORD:-devpass}@rabbitmq:5672/
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      product-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+    healthcheck: *service-healthcheck
+
+  notification-service:
+    build: ./notification-service
+    ports:
+      - "8004:8000"
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-bookstore}:${RABBITMQ_PASSWORD:-devpass}@rabbitmq:5672/
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    healthcheck: *service-healthcheck
+
+volumes:
+  postgres-data:
+  mongo-data:
+  rabbitmq-data:
